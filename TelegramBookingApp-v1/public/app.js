@@ -294,7 +294,7 @@ function renderSchedule() {
   const day = state.bookings.filter(b => b.date === state.date).sort((a,b) => a.time.localeCompare(b.time));
   const today = localDate();
   $('#date-context').textContent = dateLabel(state.date,{day:'numeric',month:'long',year:'numeric'}).toUpperCase();
-  $('#day-title').textContent = state.date === today ? 'Сегодня' : state.date === addDays(today,1) ? 'Завтра' : cap(dateLabel(state.date,{weekday:'long'}));
+  $('#day-title').textContent = cap(dateLabel(state.date,{weekday:'long'}));
   renderDateStrip();
   renderMonthCalendar();
   const dayOff = isDayOff(state.date);
@@ -601,6 +601,8 @@ async function saveDisplayPreferences(patch) {
   finally { state.busy = false; render(); }
 }
 $('#open-calendar').onclick = () => openCalendar();
+$('#previous-week').onclick = () => selectDate(addDays(state.date, -7));
+$('#next-week').onclick = () => selectDate(addDays(state.date, 7));
 $('#calendar-view-toggle').onclick = () => saveDisplayPreferences({calendar_view: calendarView() === 'week' ? 'month' : 'week'});
 $('#toggle-day-off').onclick = () => {
   const days = new Set(state.settings.days_off || []);
