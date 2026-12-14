@@ -107,7 +107,9 @@ test("phone and tablet sessions share one Telegram account, including edits, set
   assert.equal((await (await api(env, "/api/bookings", { initData: phone })).json())[0].time, "11:30");
   const settings = { reminders_enabled: 0, reminder_template: "До встречи, {name}!" };
   assert.equal((await api(env, "/api/settings", { method: "PUT", body: settings, initData: tablet })).status, 200);
-  assert.deepEqual(await (await api(env, "/api/settings", { initData: phone })).json(), settings);
+  assert.deepEqual(await (await api(env, "/api/settings", { initData: phone })).json(), {
+    ...settings, calendar_view: "week", font_scale: 1, days_off: []
+  });
   assert.deepEqual(await (await api(env, "/api/bookings", { userId: 2002 })).json(), []);
   assert.notDeepEqual(await (await api(env, "/api/settings", { userId: 2002 })).json(), settings);
   assert.equal((await api(env, "/api/bookings/" + id, { method: "DELETE", initData: phone })).status, 200);

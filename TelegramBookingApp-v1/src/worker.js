@@ -86,17 +86,16 @@ async function api(request, env) {
       env.DB.prepare("DELETE FROM days_off WHERE owner_id=?").bind(userId),
       ...daysOff.map(date => env.DB.prepare("INSERT INTO days_off (owner_id,date) VALUES (?,?)").bind(userId, date))
     ];
-    await env.DB.batch(statements);
+    for (const statement of statements) await statement.run();
     return json({ reminders_enabled: enabled ? 1 : 0, reminder_template: template.trim(), calendar_view: calendarView, font_scale: Number(fontScale), days_off: daysOff });
   }
   return json({ error: "Не найдено." }, 404);
 }
 
 async function ensurePreferenceTables(env) {
-  await env.DB.batch([
-    env.DB.prepare("CREATE TABLE IF NOT EXISTS user_preferences (owner_id TEXT PRIMARY KEY, calendar_view TEXT NOT NULL DEFAULT 'week', font_scale REAL NOT NULL DEFAULT 1)"),
-    env.DB.prepare("CREATE TABLE IF NOT EXISTS days_off (owner_id TEXT NOT NULL, date TEXT NOT NULL, PRIMARY KEY (owner_id,date))")
-  ]);
+  // Kept as individual statements so this works both in D1 and in the SQLite test adapter.
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS user_preferences (owner_id TEXT PRIMARY KEY, calendar_view TEXT NOT NULL DEFAULT 'week', font_scale REAL NOT NULL DEFAULT 1)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS days_off (owner_id TEXT NOT NULL, date TEXT NOT NULL, PRIMARY KEY (owner_id,date))").run();
 }
 async function settingsSnapshot(env, userId) {
   await ensurePreferenceTables(env);
