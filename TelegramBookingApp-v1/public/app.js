@@ -14,7 +14,8 @@ const tg = window.Telegram?.WebApp;
 const connected = Boolean(tg?.initData);
 const state = {
   date: localDate(), view: 'schedule', bookings: [], loading: true, loaded: false, error: '',
-  settings: {reminders_enabled: 1, reminder_template: defaultTemplate}, settingsLoaded: false,
+  settings: {reminders_enabled: 1, reminder_template: defaultTemplate, calendar_view: 'week', font_scale: 1, days_off: []}, settingsLoaded: false,
+  calendarMonth: localDate().slice(0,7) + '-01',
   busy: false, settingsDirty: false, sheetDirty: false, loadVersion: 0
 };
 const sheet = $('#sheet');
@@ -52,6 +53,19 @@ function haptic(type = 'light') {
   safeTelegram(() => type === 'success' || type === 'error'
     ? tg?.HapticFeedback?.notificationOccurred(type)
     : tg?.HapticFeedback?.impactOccurred(type));
+}
+function calendarView() { return state.settings.calendar_view === 'month' ? 'month' : 'week'; }
+function isDayOff(date) { return Array.isArray(state.settings.days_off) && state.settings.days_off.includes(date); }
+function applyPreferences() {
+  const scale = [0.9, 1, 1.15, 1.3].includes(Number(state.settings.font_scale)) ? Number(state.settings.font_scale) : 1;
+  document.documentElement.style.setProperty('--ui-font-scale', String(scale));
+  document.documentElement.dataset.calendarView = calendarView();
+  const toggle = $('#calendar-view-toggle');
+  if (toggle) {
+    const monthly = calendarView() === 'month';
+    toggle.setAttribute('aria-pressed', String(monthly));
+    toggle.textContent = monthly ? 'Неделя' : 'Календарь';
+  }
 }
 function syncTheme() {
   const dark = tg?.initData ? tg.colorScheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
@@ -152,8 +166,9 @@ async function load() {
     state.loaded = true;
   } else state.error = bookings.reason?.message || 'Не удалось загрузить записи.';
   if (settings.status === 'fulfilled') {
-    state.settings = settings.value;
+    state.settings = {...state.settings, ...settings.value};
     state.settingsLoaded = true;
+    applyPreferences();
     if (!state.settingsDirty) renderSettings();
   } else {
     $('#settings-error').textContent = 'Настройки не загрузились. Нажмите обновление вверху экрана.';
@@ -179,7 +194,8 @@ const refreshInBackground = createBackgroundRefresh({
       JSON.stringify(bookings) !== JSON.stringify(state.bookings) ||
       JSON.stringify(settings) !== JSON.stringify(state.settings);
     state.bookings = bookings;
-    state.settings = settings;
+    state.settings = {...state.settings, ...settings};
+    applyPreferences();
     state.loaded = state.settingsLoaded = true;
     state.error = '';
     $('#sync-status').hidden = true;
@@ -236,103 +252,58 @@ function render() {
   $('#refresh').disabled = state.busy || state.loading;
   $('#refresh svg').classList.toggle('loading-indicator', state.loading);
 }
-// A real overflow scroller preserves the browser's touch momentum. Dates are
-// only extended after scrolling stops, never replaced while a finger is moving.
-function getStripStep() {
-  const cells = $('#week').children;
-  return cells.length > 1 && $('#week-viewport').clientWidth
-    ? cells[1].getBoundingClientRect().left - cells[0].getBoundingClientRect().left : 0;
+function startOfWeek(date) {
+  return addDays(date, -((parseDate(date).getDay() + 6) % 7));
 }
 function stripMarkup(dates) {
   const booked = new Set(state.bookings.map(b => b.date));
   const today = localDate();
   return dates.map(date => '<button class="week-day' + (date === state.date ? ' is-selected' : '') +
-    (date === today ? ' is-today' : '') + '" data-date="' + date + '" tabindex="' + (date === state.date ? '0' : '-1') +
+    (date === today ? ' is-today' : '') + (isDayOff(date) ? ' is-day-off' : '') + '" data-date="' + date + '" tabindex="' + (date === state.date ? '0' : '-1') +
     '" aria-pressed="' + (date === state.date) + '" aria-label="' +
-    dateLabel(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'}) + (booked.has(date) ? ', есть записи' : '') +
+    dateLabel(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'}) + (isDayOff(date) ? ', нерабочий день' : booked.has(date) ? ', есть записи' : '') +
     '"><span class="weekday">' + dateLabel(date,{weekday:'short'}) + '</span><span class="day-number">' +
     parseDate(date).getDate() + '</span><span class="day-dot"' + (booked.has(date) ? '' : ' hidden') + '></span></button>').join('');
 }
-function buildDateStrip(date) {
-  stripDates = Array.from({length:189}, (_,i) => addDays(date,i-91));
-  $('#week').innerHTML = stripMarkup(stripDates);
-  stripStep = getStripStep();
-  stripPosition = 88;
-  $('#week-viewport').scrollLeft = stripPosition * stripStep;
-}
 function renderDateStrip() {
-  if (!stripDates.length || state.date < stripDates[0] || state.date > stripDates.at(-1)) buildDateStrip(state.date);
-  const booked = new Set(state.bookings.map(b => b.date));
-  const today = localDate();
-  // Keep the same nodes and scroll offset during booking/background updates.
-  for (const button of $('#week').children) {
-    const date = button.dataset.date, selected = date === state.date, has = booked.has(date);
-    button.classList.toggle('is-selected', selected);
-    button.classList.toggle('is-today', date === today);
-    button.setAttribute('aria-pressed', String(selected));
-    button.tabIndex = selected ? 0 : -1;
-    const dot = $('.day-dot',button);
-    if (dot.hidden === has) {
-      dot.hidden = !has;
-      button.setAttribute('aria-label', dateLabel(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'}) + (has ? ', есть записи' : ''));
-    }
-  }
-  updateStripPosition();
-}
-function updateStripPosition() {
-  const viewport = $('#week-viewport'), step = getStripStep();
-  if (!step) return;
-  // Content can introduce the page scrollbar before ResizeObserver runs.
-  // Preserve the date/fraction anchor instead of interpreting old pixels at
-  // the new width (also important when rotating a phone or tablet).
-  if (stripStep && Math.abs(step - stripStep) >= .01) viewport.scrollLeft = stripPosition * step;
-  stripStep = step;
-  stripPosition = Math.max(0, viewport.scrollLeft / step);
-  const middle = stripDates[Math.min(stripDates.length-1, Math.floor(stripPosition+3))];
+  stripDates = Array.from({length:7}, (_, i) => addDays(startOfWeek(state.date), i));
+  $('#week').innerHTML = stripMarkup(stripDates);
   const label = $('#month-label');
-  if (middle && label.dataset.month !== middle.slice(0,7)) {
-    label.dataset.month = middle.slice(0,7);
-    label.textContent = cap(dateLabel(middle,{month:'long',year:'numeric'})).replace(' г.','');
-  }
+  label.dataset.month = state.date.slice(0,7);
+  label.textContent = cap(dateLabel(state.date,{month:'long',year:'numeric'})).replace(' г.','');
 }
-function revealStripDate(date, smooth = false) {
-  const viewport = $('#week-viewport'), step = getStripStep();
-  if (!step) return;
-  const index = stripDates.indexOf(date);
-  if (index < 0) return;
-  const left = index * step, right = left + $('#week').children[index].getBoundingClientRect().width;
-  if (left >= viewport.scrollLeft && right <= viewport.scrollLeft + viewport.clientWidth) return;
-  viewport.scrollTo({left:Math.max(0,(index-3)*step), behavior:smooth && !reducedMotion.matches ? 'smooth' : 'instant'});
+function renderMonthCalendar() {
+  const root = $('#month-calendar');
+  if (!root) return;
+  const month = state.calendarMonth || state.date.slice(0,7) + '-01';
+  const dates = monthCells(month);
+  root.hidden = calendarView() !== 'month';
+  root.innerHTML = '<div class="month-calendar-toolbar"><button type="button" class="icon-button" data-month-step="-1" aria-label="Предыдущий месяц">' + icon('left') + '</button><strong>' + escape(cap(dateLabel(month,{month:'long',year:'numeric'})).replace(' г.','')) + '</strong><button type="button" class="icon-button" data-month-step="1" aria-label="Следующий месяц">' + icon('right') + '</button></div><div class="month-calendar-grid">' +
+    ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(day => '<span class="weekday">' + day + '</span>').join('') +
+    dates.map(date => !date ? '<span></span>' : '<button type="button" class="month-day' + (date === state.date ? ' is-selected' : '') + (date === localDate() ? ' is-today' : '') + (isDayOff(date) ? ' is-day-off' : '') + '" data-date="' + date + '" aria-pressed="' + (date === state.date) + '">' + parseDate(date).getDate() + (state.bookings.some(b => b.date === date) ? '<span class="day-dot"></span>' : '') + '</button>').join('') + '</div>';
+  root.querySelectorAll('[data-month-step]').forEach(button => button.onclick = () => {
+    const next = parseDate(month); next.setDate(1); next.setMonth(next.getMonth() + Number(button.dataset.monthStep));
+    state.calendarMonth = localDate(next); renderMonthCalendar();
+  });
+  root.querySelectorAll('button[data-date]').forEach(button => button.onclick = () => selectDate(button.dataset.date));
 }
-function extendDateStrip() {
-  const viewport = $('#week-viewport'), step = getStripStep();
-  if (!step || !stripDates.length) return;
-  if (viewport.scrollLeft < step * 21) {
-    const dates = Array.from({length:91}, (_,i) => addDays(stripDates[0],i-91));
-    const anchor = $('#week').firstElementChild;
-    const before = anchor.getBoundingClientRect().left;
-    $('#week').insertAdjacentHTML('afterbegin',stripMarkup(dates));
-    stripDates.unshift(...dates);
-    // Preserve even fractional pixel positioning when prepending older dates.
-    viewport.scrollLeft += anchor.getBoundingClientRect().left - before;
-  }
-  if (viewport.scrollWidth - viewport.scrollLeft - viewport.clientWidth < step * 21) {
-    const dates = Array.from({length:91}, (_,i) => addDays(stripDates.at(-1),i+1));
-    $('#week').insertAdjacentHTML('beforeend',stripMarkup(dates));
-    stripDates.push(...dates);
-  }
-  updateStripPosition();
-}
+function revealStripDate() {}
+function updateStripPosition() {}
+function extendDateStrip() {}
 function renderSchedule() {
   const day = state.bookings.filter(b => b.date === state.date).sort((a,b) => a.time.localeCompare(b.time));
   const today = localDate();
   $('#date-context').textContent = dateLabel(state.date,{day:'numeric',month:'long',year:'numeric'}).toUpperCase();
   $('#day-title').textContent = state.date === today ? 'Сегодня' : state.date === addDays(today,1) ? 'Завтра' : cap(dateLabel(state.date,{weekday:'long'}));
   renderDateStrip();
+  renderMonthCalendar();
+  const dayOff = isDayOff(state.date);
+  $('#toggle-day-off').textContent = dayOff ? 'Рабочий день' : 'Отметить выходной';
+  $('#toggle-day-off').setAttribute('aria-pressed', String(dayOff));
   $('#booking-count').textContent = state.loaded ? day.length : '—';
   $('#booking-total').textContent = state.loaded ? money(day.reduce((sum,b) => sum + Number(b.price || 0),0), '') : '—';
   $('#agenda-caption').textContent = state.loaded && day.length ? day[0].time + ' — ' + day.at(-1).time : '';
-  const canAdd = state.loaded && !state.loading && !state.error && !state.busy;
+  const canAdd = state.loaded && !state.loading && !state.error && !state.busy && !dayOff;
   const times = suggestedTimes(state.bookings,state.date);
   $('#quick-times').innerHTML = (times.length ? times : ['Другое время']).map(time =>
     '<button class="time-chip" ' + (!canAdd ? 'disabled ' : '') + 'data-time="' + (time === 'Другое время' ? '' : time) + '">' + time + '</button>').join('');
@@ -384,6 +355,7 @@ function renderClients() {
 function renderSettings() {
   $('#message-template').value = state.settings.reminder_template || defaultTemplate;
   $('#reminders').checked = Boolean(state.settings.reminders_enabled);
+  $('#font-scale').value = String(state.settings.font_scale || 1);
   $('#settings-error').textContent = '';
 }
 
@@ -426,6 +398,7 @@ function closeSheet(force = false) {
 function markDirty() { state.sheetDirty = true; syncBack(); }
 function openBookingForm({id = null, time = null, client = null} = {}) {
   if (!state.loaded || state.loading || state.error || state.busy) { notify('Сначала обновите записи.'); return; }
+  if (!id && isDayOff(state.date)) { notify('Этот день отмечен как нерабочий.'); return; }
   const existing = id ? state.bookings.find(b => b.id === id) : null;
   const b = existing || {date:state.date,time:time || nextTime(state.bookings,state.date),name:client?.name || '',phone:client?.phone || '',price:client?.latest?.price || ''};
   showSheet(existing ? 'Изменить запись' : 'Новая запись',
@@ -603,12 +576,13 @@ $('#settings-form').onsubmit = async event => {
   const template = $('#message-template').value.trim();
   if (!template) { $('#settings-error').textContent = 'Введите текст сообщения.'; return; }
   state.busy = true; ++state.loadVersion; render();
-  const body = {reminders_enabled:$('#reminders').checked,reminder_template:template};
+  const body = {reminders_enabled:$('#reminders').checked,reminder_template:template,font_scale:Number($('#font-scale').value)};
   const settingsForm = $('#settings-form');
   settingsForm.inert = true;
   try {
     await api('/api/settings',{method:'PUT',body:JSON.stringify(body)});
-    state.settings = body;
+    state.settings = {...state.settings, ...body};
+    applyPreferences();
     state.settingsDirty = false;
     notify('Настройки сохранены'); haptic('success');
   } catch(error) { $('#settings-error').textContent = error.message; }
@@ -616,7 +590,23 @@ $('#settings-form').onsubmit = async event => {
 };
 $$('.nav-item').forEach(button => button.onclick = () => setView(button.dataset.view));
 $('#today').onclick = () => selectDate(localDate());
+async function saveDisplayPreferences(patch) {
+  if (!state.settingsLoaded || state.busy) return;
+  state.busy = true;
+  try {
+    const saved = await api('/api/settings',{method:'PUT',body:JSON.stringify(patch)});
+    state.settings = {...state.settings, ...saved};
+    applyPreferences(); render();
+  } catch (error) { notify(error.message); }
+  finally { state.busy = false; render(); }
+}
 $('#open-calendar').onclick = () => openCalendar();
+$('#calendar-view-toggle').onclick = () => saveDisplayPreferences({calendar_view: calendarView() === 'week' ? 'month' : 'week'});
+$('#toggle-day-off').onclick = () => {
+  const days = new Set(state.settings.days_off || []);
+  days.has(state.date) ? days.delete(state.date) : days.add(state.date);
+  saveDisplayPreferences({days_off:[...days].sort()});
+};
 dateScroll = bindDateScroll($('#week-viewport'), {
   onScroll: updateStripPosition,
   onIdle: extendDateStrip

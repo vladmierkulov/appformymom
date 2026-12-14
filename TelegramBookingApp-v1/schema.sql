@@ -18,3 +18,16 @@ CREATE TABLE IF NOT EXISTS bookings (
 );
 
 CREATE INDEX IF NOT EXISTS bookings_owner_date ON bookings(owner_id, date);
+
+
+-- Optional display preferences and days off. These tables never modify or remove bookings.
+CREATE TABLE IF NOT EXISTS user_preferences (
+  owner_id TEXT PRIMARY KEY,
+  calendar_view TEXT NOT NULL DEFAULT 'week',
+  font_scale REAL NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS days_off (
+  owner_id TEXT NOT NULL,
+  date TEXT NOT NULL,
+  PRIMARY KEY (owner_id, date)
+);

@@ -33,6 +33,9 @@ async function api(request, env) {
   }
   if (url.pathname === "/api/bookings" && request.method === "POST") {
     const body = bookingInput(await readJson(request));
+    await ensurePreferenceTables(env);
+    const off = await env.DB.prepare("SELECT 1 FROM days_off WHERE owner_id=? AND date=?").bind(userId, body.date).first();
+    if (off) throw new RequestError("Этот день отмечен как нерабочий.");
     const id = crypto.randomUUID();
     try {
       await env.DB.prepare("INSERT INTO bookings (id,owner_id,date,time,name,phone,price) VALUES (?,?,?,?,?,?,?)")
@@ -60,26 +63,53 @@ async function api(request, env) {
     return result.meta.changes ? json({ ok: true }) : json({ error: "Запись не найдена." }, 404);
   }
   if (url.pathname === "/api/settings" && request.method === "GET") {
-    const row = await env.DB.prepare("SELECT reminders_enabled,reminder_template FROM users WHERE telegram_id=?").bind(userId).first();
-    return json(row || { reminders_enabled: 1, reminder_template: defaultTemplate });
+    return json(await settingsSnapshot(env, userId));
   }
   if (url.pathname === "/api/settings" && request.method === "PUT") {
     const body = await readJson(request);
-    if (!("reminders_enabled" in body) && !("reminder_template" in body)) throw new RequestError("Нет настроек для сохранения.");
-    const existing = await env.DB.prepare("SELECT reminders_enabled,reminder_template FROM users WHERE telegram_id=?").bind(userId).first();
-    const enabled = body.reminders_enabled ?? existing?.reminders_enabled ?? 1;
-    const template = body.reminder_template ?? existing?.reminder_template ?? defaultTemplate;
-    if (![true, false, 0, 1].includes(enabled) || ("reminders_enabled" in body && body.reminders_enabled === null)) {
-      throw new RequestError("Некорректная настройка напоминаний.");
-    }
-    if (typeof template !== "string" || !template.trim() || template.length > 2000 || ("reminder_template" in body && body.reminder_template === null)) {
-      throw new RequestError("Текст напоминания должен содержать от 1 до 2000 символов.");
-    }
-    await env.DB.prepare("INSERT INTO users (telegram_id,reminders_enabled,reminder_template) VALUES (?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET reminders_enabled=excluded.reminders_enabled, reminder_template=excluded.reminder_template")
-      .bind(userId, enabled ? 1 : 0, template.trim()).run();
-    return json({ ok: true });
+    const allowed = ["reminders_enabled", "reminder_template", "calendar_view", "font_scale", "days_off"];
+    if (!allowed.some(key => key in body)) throw new RequestError("Нет настроек для сохранения.");
+    const existing = await settingsSnapshot(env, userId);
+    const enabled = body.reminders_enabled ?? existing.reminders_enabled;
+    const template = body.reminder_template ?? existing.reminder_template;
+    const calendarView = body.calendar_view ?? existing.calendar_view;
+    const fontScale = body.font_scale ?? existing.font_scale;
+    const daysOff = "days_off" in body ? validDaysOff(body.days_off) : existing.days_off;
+    if (![true, false, 0, 1].includes(enabled) || ("reminders_enabled" in body && body.reminders_enabled === null)) throw new RequestError("Некорректная настройка напоминаний.");
+    if (typeof template !== "string" || !template.trim() || template.length > 2000 || ("reminder_template" in body && body.reminder_template === null)) throw new RequestError("Текст напоминания должен содержать от 1 до 2000 символов.");
+    if (!["week", "month"].includes(calendarView)) throw new RequestError("Некорректный вид календаря.");
+    if (![0.9, 1, 1.15, 1.3].includes(Number(fontScale))) throw new RequestError("Некорректный размер текста.");
+    await ensurePreferenceTables(env);
+    const statements = [
+      env.DB.prepare("INSERT INTO users (telegram_id,reminders_enabled,reminder_template) VALUES (?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET reminders_enabled=excluded.reminders_enabled, reminder_template=excluded.reminder_template").bind(userId, enabled ? 1 : 0, template.trim()),
+      env.DB.prepare("INSERT INTO user_preferences (owner_id,calendar_view,font_scale) VALUES (?,?,?) ON CONFLICT(owner_id) DO UPDATE SET calendar_view=excluded.calendar_view,font_scale=excluded.font_scale").bind(userId, calendarView, Number(fontScale)),
+      env.DB.prepare("DELETE FROM days_off WHERE owner_id=?").bind(userId),
+      ...daysOff.map(date => env.DB.prepare("INSERT INTO days_off (owner_id,date) VALUES (?,?)").bind(userId, date))
+    ];
+    await env.DB.batch(statements);
+    return json({ reminders_enabled: enabled ? 1 : 0, reminder_template: template.trim(), calendar_view: calendarView, font_scale: Number(fontScale), days_off: daysOff });
   }
   return json({ error: "Не найдено." }, 404);
+}
+
+async function ensurePreferenceTables(env) {
+  await env.DB.batch([
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS user_preferences (owner_id TEXT PRIMARY KEY, calendar_view TEXT NOT NULL DEFAULT 'week', font_scale REAL NOT NULL DEFAULT 1)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS days_off (owner_id TEXT NOT NULL, date TEXT NOT NULL, PRIMARY KEY (owner_id,date))")
+  ]);
+}
+async function settingsSnapshot(env, userId) {
+  await ensurePreferenceTables(env);
+  const [user, preference, days] = await Promise.all([
+    env.DB.prepare("SELECT reminders_enabled,reminder_template FROM users WHERE telegram_id=?").bind(userId).first(),
+    env.DB.prepare("SELECT calendar_view,font_scale FROM user_preferences WHERE owner_id=?").bind(userId).first(),
+    env.DB.prepare("SELECT date FROM days_off WHERE owner_id=? ORDER BY date").bind(userId).all()
+  ]);
+  return { reminders_enabled: user?.reminders_enabled ?? 1, reminder_template: user?.reminder_template ?? defaultTemplate, calendar_view: preference?.calendar_view === "month" ? "month" : "week", font_scale: [0.9,1,1.15,1.3].includes(Number(preference?.font_scale)) ? Number(preference.font_scale) : 1, days_off: days.results.map(row => row.date) };
+}
+function validDaysOff(value) {
+  if (!Array.isArray(value) || value.length > 366 || value.some(date => !validDate(date))) throw new RequestError("Некорректные нерабочие дни.");
+  return [...new Set(value)].sort();
 }
 
 async function authenticate(request, env) {
